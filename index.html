@@ -1,0 +1,205 @@
+import { useState, useEffect } from "react";
+import { api } from "../services/api";
+
+const SOURCE_TYPES = [
+  { value:"SAP",     label:"SAP — Fuel & Procurement",   color:"#f59e0b" },
+  { value:"UTILITY", label:"Utility — Electricity",       color:"#3b82f6" },
+  { value:"TRAVEL",  label:"Travel — Flights/Hotel/Ground", color:"#a855f7" },
+];
+
+const SAMPLE_HEADERS = {
+  SAP:     `WERKS|BUKRS|LIFNR|MATNR|MENGE|MEINS|NETPR|WAERS|BEDAT|TXZ01|FUEL_TYPE`,
+  UTILITY: `meter_id,billing_period_start,billing_period_end,consumption_kwh,demand_kw,tariff_code,supplier,unit`,
+  TRAVEL:  `trip_id,traveler_name,trip_date,transport_type,origin,destination,cabin_class,nights,amount_usd,currency,cost_center,distance_km`,
+};
+const SAMPLE_ROWS = {
+  SAP:     `IN01|1000|VEND001|FUEL-D-001|5000|L|85.50|INR|20240115|Diesel procurement|diesel`,
+  UTILITY: `MTR-BLR-001,2024-01-01,2024-01-31,45200,120,HT-1,BESCOM,kWh`,
+  TRAVEL:  `T001,Ravi Kumar,2024-01-10,FLIGHT,BLR,DEL,economy,,,USD,ENG,`,
+};
+
+export default function Upload() {
+  const [clients,    setClients]    = useState([]);
+  const [clientId,   setClientId]   = useState("");
+  const [sourceType, setSourceType] = useState("SAP");
+  const [file,       setFile]       = useState(null);
+  const [result,     setResult]     = useState(null);
+  const [loading,    setLoading]    = useState(false);
+  const [error,      setError]      = useState("");
+  const [newClient,  setNewClient]  = useState("");
+  const [addingClient, setAddingClient] = useState(false);
+
+  useEffect(() => {
+    api.getClients().then(d => {
+      const list = d.results || d;
+      setClients(list);
+      if (list.length) setClientId(list[0].id);
+    });
+  }, []);
+
+  async function addClient() {
+    if (!newClient.trim()) return;
+    const c = await api.createClient(newClient.trim());
+    setClients(prev => [...prev, c]);
+    setClientId(c.id);
+    setNewClient("");
+    setAddingClient(false);
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!file) return setError("Please select a file");
+    setLoading(true); setError(""); setResult(null);
+    const fd = new FormData();
+    fd.append("source_type", sourceType);
+    fd.append("client_id", clientId);
+    fd.append("file", file);
+    const res = await api.ingest(fd);
+    setLoading(false);
+    if (res.error) setError(res.error);
+    else setResult(res);
+  }
+
+  const sel = SOURCE_TYPES.find(s => s.value === sourceType);
+
+  return (
+    <div style={s.wrap}>
+      <h2 style={s.h2}>Upload Data File</h2>
+      <p style={s.sub}>Ingest SAP, utility, or travel data for a client. The system will parse, normalise, and flag suspicious rows automatically.</p>
+
+      <div style={s.grid}>
+        {/* Left: form */}
+        <div style={s.card}>
+          <form onSubmit={submit}>
+            {/* Client selector */}
+            <div style={s.fieldGroup}>
+              <label style={s.label}>Client</label>
+              <div style={s.clientRow}>
+                <select style={{...s.input,flex:1,marginBottom:0}} value={clientId} onChange={e=>setClientId(e.target.value)}>
+                  {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <button type="button" style={s.addClientBtn} onClick={()=>setAddingClient(v=>!v)}>+ New</button>
+              </div>
+              {addingClient && (
+                <div style={s.newClientRow}>
+                  <input style={{...s.input,flex:1,marginBottom:0}} placeholder="Client name" value={newClient} onChange={e=>setNewClient(e.target.value)} />
+                  <button type="button" style={s.saveClientBtn} onClick={addClient}>Add</button>
+                </div>
+              )}
+            </div>
+
+            {/* Source type */}
+            <div style={s.fieldGroup}>
+              <label style={s.label}>Source Type</label>
+              <div style={s.sourceRow}>
+                {SOURCE_TYPES.map(st=>(
+                  <button key={st.value} type="button"
+                    style={{...s.sourceBtn, borderColor:sourceType===st.value?st.color:"#e5e7eb", background:sourceType===st.value?st.color+"18":"#fff", color:sourceType===st.value?st.color:"#374151"}}
+                    onClick={()=>setSourceType(st.value)}>
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* File */}
+            <div style={s.fieldGroup}>
+              <label style={s.label}>File (.csv or .txt)</label>
+              <input style={{...s.input,cursor:"pointer"}} type="file" accept=".csv,.txt" onChange={e=>setFile(e.target.files[0])} />
+            </div>
+
+            {error && <div style={s.errBox}>{error}</div>}
+            <button style={{...s.btn, background:sel.color}} disabled={loading}>{loading?"Uploading & parsing…":"Upload & Ingest"}</button>
+          </form>
+
+          {result && (
+            <div style={s.resultBox}>
+              <div style={s.resultTitle}>✓ Ingestion complete</div>
+              <div style={s.resultRow}><span>Rows ingested</span><strong>{result.ingested}</strong></div>
+              <div style={s.resultRow}><span>Rows failed</span><strong style={{color:result.failed>0?"#dc2626":"inherit"}}>{result.failed}</strong></div>
+              {result.failed > 0 && (
+                <details style={{marginTop:8}}>
+                  <summary style={{cursor:"pointer",color:"#dc2626",fontSize:"0.82rem"}}>Show parse errors</summary>
+                  <pre style={s.errPre}>{JSON.stringify(result.errors,null,2)}</pre>
+                </details>
+              )}
+              <p style={{fontSize:"0.8rem",color:"#6b7280",marginTop:8}}>Go to the Dashboard tab to review ingested records.</p>
+            </div>
+          )}
+        </div>
+
+        {/* Right: format guide */}
+        <div style={s.guide}>
+          <h3 style={s.guideTitle}>Expected file format — {sourceType}</h3>
+          <div style={s.formatBox}>
+            <div style={s.formatHeader}>Headers</div>
+            <code style={s.code}>{SAMPLE_HEADERS[sourceType]}</code>
+            <div style={s.formatHeader}>Example row</div>
+            <code style={s.code}>{SAMPLE_ROWS[sourceType]}</code>
+          </div>
+
+          {sourceType==="SAP" && (
+            <div style={s.notes}>
+              <p><strong>WERKS</strong> = Plant code (IN01=Mumbai, IN02=Delhi, IN03=Bangalore, IN04=Hyderabad)</p>
+              <p><strong>MENGE</strong> = Quantity. <strong>MEINS</strong> = Unit (L, M3, GAL, KG)</p>
+              <p><strong>BEDAT</strong> = Date in YYYYMMDD format (SAP standard)</p>
+              <p><strong>FUEL_TYPE</strong> = diesel | petrol | natural_gas</p>
+              <p style={{marginTop:6,color:"#9a3412"}}>⚠ Use pipe | as delimiter, not comma</p>
+            </div>
+          )}
+          {sourceType==="UTILITY" && (
+            <div style={s.notes}>
+              <p><strong>meter_id</strong> = Unique meter identifier from the portal</p>
+              <p><strong>billing_period_start/end</strong> = YYYY-MM-DD (may not align to calendar months)</p>
+              <p><strong>consumption_kwh</strong> = Consumption value. Set <strong>unit</strong> to MWh if portal exports in MWh</p>
+              <p><strong>supplier</strong> = e.g. BESCOM, MSEDCL, BSES, TSSPDCL</p>
+            </div>
+          )}
+          {sourceType==="TRAVEL" && (
+            <div style={s.notes}>
+              <p><strong>transport_type</strong> = FLIGHT | HOTEL | TAXI | TRAIN</p>
+              <p><strong>origin / destination</strong> = IATA codes for flights (e.g. BLR, DEL, LHR)</p>
+              <p><strong>cabin_class</strong> = economy | business | first (affects emission factor)</p>
+              <p><strong>nights</strong> = required for HOTEL rows</p>
+              <p><strong>distance_km</strong> = optional for TAXI/TRAIN; estimated at 50km if missing</p>
+            </div>
+          )}
+
+          <a href={`/sample_data/${sourceType.toLowerCase()}_sample.csv`} style={s.downloadLink} download>
+            ↓ Download sample {sourceType} file
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const s = {
+  wrap:        { maxWidth:960, margin:"0 auto", padding:"2rem 1.5rem" },
+  h2:          { color:"#166534", marginBottom:4 },
+  sub:         { color:"#6b7280", fontSize:"0.9rem", marginBottom:"1.5rem" },
+  grid:        { display:"grid", gridTemplateColumns:"1fr 1fr", gap:24, alignItems:"start" },
+  card:        { background:"#fff", padding:"1.5rem", borderRadius:10, boxShadow:"0 2px 10px rgba(0,0,0,0.06)" },
+  fieldGroup:  { marginBottom:18 },
+  label:       { display:"block", fontSize:"0.83rem", fontWeight:700, color:"#374151", marginBottom:6 },
+  input:       { display:"block", width:"100%", padding:"9px 11px", border:"1px solid #d1d5db", borderRadius:6, fontSize:"0.9rem", boxSizing:"border-box" },
+  clientRow:   { display:"flex", gap:8 },
+  addClientBtn:{ padding:"9px 12px", background:"#f3f4f6", border:"1px solid #d1d5db", borderRadius:6, cursor:"pointer", fontSize:"0.82rem", whiteSpace:"nowrap" },
+  newClientRow:{ display:"flex", gap:8, marginTop:6 },
+  saveClientBtn:{ padding:"9px 14px", background:"#16a34a", color:"#fff", border:"none", borderRadius:6, cursor:"pointer", fontSize:"0.82rem" },
+  sourceRow:   { display:"flex", flexDirection:"column", gap:6 },
+  sourceBtn:   { padding:"9px 12px", border:"2px solid", borderRadius:7, cursor:"pointer", fontSize:"0.83rem", fontWeight:600, textAlign:"left", transition:"all 0.15s" },
+  errBox:      { background:"#fee2e2", border:"1px solid #fca5a5", borderRadius:6, padding:"8px 12px", color:"#991b1b", fontSize:"0.83rem", marginBottom:12 },
+  btn:         { width:"100%", padding:11, color:"#fff", border:"none", borderRadius:7, fontSize:"0.95rem", cursor:"pointer", fontWeight:700, marginTop:4 },
+  resultBox:   { marginTop:16, padding:"1rem", background:"#f0fdf4", borderRadius:8, borderLeft:"4px solid #16a34a" },
+  resultTitle: { fontWeight:700, color:"#166534", marginBottom:8 },
+  resultRow:   { display:"flex", justifyContent:"space-between", fontSize:"0.88rem", padding:"3px 0", borderBottom:"1px solid #dcfce7" },
+  errPre:      { fontSize:"0.72rem", background:"#fff", padding:8, borderRadius:6, overflow:"auto", maxHeight:150, marginTop:6 },
+  guide:       { background:"#fff", padding:"1.5rem", borderRadius:10, boxShadow:"0 2px 10px rgba(0,0,0,0.06)" },
+  guideTitle:  { fontSize:"1rem", fontWeight:700, color:"#374151", marginBottom:12 },
+  formatBox:   { background:"#f9fafb", borderRadius:8, padding:12, marginBottom:12, border:"1px solid #e5e7eb" },
+  formatHeader:{ fontSize:"0.72rem", color:"#9ca3af", fontWeight:700, marginTop:8, marginBottom:4, textTransform:"uppercase" },
+  code:        { display:"block", fontSize:"0.72rem", color:"#1e3a5f", wordBreak:"break-all", lineHeight:1.6 },
+  notes:       { fontSize:"0.82rem", color:"#374151", lineHeight:1.7, background:"#f9fafb", borderRadius:7, padding:"10px 12px", border:"1px solid #e5e7eb" },
+  downloadLink:{ display:"inline-block", marginTop:14, fontSize:"0.82rem", color:"#1d4ed8", textDecoration:"none", padding:"6px 0" },
+};

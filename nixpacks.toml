@@ -1,0 +1,49 @@
+import { useState } from "react";
+import { api } from "../services/api";
+
+export default function Login({ onLogin }) {
+  const [u, setU] = useState("");
+  const [p, setP] = useState("");
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setLoading(true); setErr("");
+    const res = await api.login(u, p);
+    setLoading(false);
+    if (res.token) {
+      localStorage.setItem("token", res.token);
+      onLogin(res.username);
+    } else {
+      setErr(res.error || "Login failed");
+    }
+  }
+
+  return (
+    <div style={styles.wrap}>
+      <div style={styles.card}>
+        <h1 style={styles.title}>🌿 Breathe ESG</h1>
+        <p style={styles.sub}>Emissions Data Review Platform</p>
+        <form onSubmit={submit}>
+          <input style={styles.input} placeholder="Username" value={u} onChange={e=>setU(e.target.value)} required />
+          <input style={styles.input} type="password" placeholder="Password" value={p} onChange={e=>setP(e.target.value)} required />
+          {err && <p style={styles.err}>{err}</p>}
+          <button style={styles.btn} disabled={loading}>{loading ? "Logging in…" : "Log in"}</button>
+        </form>
+        <p style={styles.hint}>Demo: analyst / demo1234</p>
+      </div>
+    </div>
+  );
+}
+
+const styles = {
+  wrap: { minHeight:"100vh", display:"flex", alignItems:"center", justifyContent:"center", background:"#f0faf4" },
+  card: { background:"#fff", padding:"2.5rem", borderRadius:"12px", boxShadow:"0 4px 20px rgba(0,0,0,0.08)", width:"360px" },
+  title: { margin:"0 0 4px", color:"#166534", fontSize:"1.6rem" },
+  sub: { margin:"0 0 1.5rem", color:"#6b7280", fontSize:"0.9rem" },
+  input: { display:"block", width:"100%", padding:"10px 12px", marginBottom:"12px", border:"1px solid #d1d5db", borderRadius:"6px", fontSize:"0.95rem", boxSizing:"border-box" },
+  btn: { width:"100%", padding:"11px", background:"#16a34a", color:"#fff", border:"none", borderRadius:"6px", fontSize:"1rem", cursor:"pointer" },
+  err: { color:"#dc2626", fontSize:"0.85rem", margin:"0 0 10px" },
+  hint: { marginTop:"1rem", color:"#9ca3af", fontSize:"0.8rem", textAlign:"center" },
+};

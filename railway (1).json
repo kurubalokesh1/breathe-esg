@@ -1,0 +1,13 @@
+trip_id,traveler_name,trip_date,transport_type,origin,destination,cabin_class,nights,amount_usd,currency,cost_center,distance_km
+T001,Ravi Kumar,2024-01-10,FLIGHT,BLR,DEL,economy,,,USD,ENG,
+T002,Priya Sharma,2024-01-12,HOTEL,,Mumbai,,3,450,USD,SALES,
+T003,Amit Singh,2024-01-15,TAXI,Whitefield,KIA Airport,,,25,USD,ENG,28
+T004,Neha Patel,2024-01-18,FLIGHT,BOM,DXB,business,,,USD,EXEC,
+T005,Ravi Kumar,2024-01-20,HOTEL,,Dubai,,2,280,USD,ENG,
+T006,Deepak Rao,2024-01-22,FLIGHT,DEL,LHR,economy,,,USD,SALES,
+T007,Sunita Joshi,2024-01-25,TRAIN,Bangalore,Chennai,,,30,USD,ENG,
+T008,Amit Singh,2024-01-28,FLIGHT,BLR,BOM,economy,,,USD,ENG,
+T009,Meera Nair,2024-02-02,FLIGHT,BLR,XYZ,economy,,,USD,SALES,
+T010,Deepak Rao,2024-02-05,HOTEL,,London,,4,890,USD,SALES,
+T011,Priya Sharma,2024-02-08,TAXI,Heathrow,City Centre,,,45,USD,SALES,
+T012,Neha Patel,2024-02-10,FLIGHT,DEL,SIN,economy,,,USD,EXEC,

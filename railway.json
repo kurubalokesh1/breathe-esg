@@ -1,0 +1,460 @@
+import { useState, useEffect, useCallback } from "react";
+import { api } from "../services/api";
+
+// ── helpers ──────────────────────────────────────────────────────────────
+const SCOPE_BG   = { 1:"#fef3c7", 2:"#dbeafe", 3:"#f3e8ff" };
+const SCOPE_FG   = { 1:"#92400e", 2:"#1e40af", 3:"#6b21a8" };
+const STATUS_BG  = { PENDING:"#fef9c3", APPROVED:"#dcfce7", FLAGGED:"#fee2e2" };
+const STATUS_FG  = { PENDING:"#713f12", APPROVED:"#166534", FLAGGED:"#991b1b" };
+
+function Badge({ text, bg, color }) {
+  return <span style={{ background:bg, color, padding:"2px 9px", borderRadius:"99px", fontSize:"0.72rem", fontWeight:700, whiteSpace:"nowrap" }}>{text}</span>;
+}
+
+// ── Scope bar chart (pure CSS) ────────────────────────────────────────────
+function ScopeChart({ summary }) {
+  if (!summary) return null;
+  const total = (summary.scope1_co2e_kg + summary.scope2_co2e_kg + summary.scope3_co2e_kg) || 1;
+  const bars = [
+    { label:"Scope 1", value:summary.scope1_co2e_kg, color:"#f59e0b" },
+    { label:"Scope 2", value:summary.scope2_co2e_kg, color:"#3b82f6" },
+    { label:"Scope 3", value:summary.scope3_co2e_kg, color:"#a855f7" },
+  ];
+  return (
+    <div style={s.chartCard}>
+      <div style={s.chartTitle}>CO₂e by Scope (kg)</div>
+      {bars.map(b => (
+        <div key={b.label} style={s.barRow}>
+          <span style={s.barLabel}>{b.label}</span>
+          <div style={s.barBg}>
+            <div style={{ ...s.barFill, width:`${Math.max(2,(b.value/total)*100)}%`, background:b.color }} />
+          </div>
+          <span style={s.barVal}>{b.value?.toLocaleString(undefined,{maximumFractionDigits:0})}</span>
+        </div>
+      ))}
+      <div style={s.chartTotal}>Total: <strong>{summary.total_co2e_kg?.toLocaleString(undefined,{maximumFractionDigits:0})} kg</strong></div>
+    </div>
+  );
+}
+
+// ── Summary stat cards ────────────────────────────────────────────────────
+function StatCards({ summary }) {
+  if (!summary) return null;
+  const cards = [
+    { label:"Total Records",  value:summary.total_records },
+    { label:"Pending",        value:summary.pending,   color:"#b45309" },
+    { label:"Approved",       value:summary.approved,  color:"#166534" },
+    { label:"Flagged",        value:summary.flagged,   color:"#991b1b" },
+    { label:"⚠ Suspicious",  value:summary.suspicious, color:"#9a3412" },
+  ];
+  return (
+    <div style={s.statRow}>
+      {cards.map(c => (
+        <div key={c.label} style={s.statCard}>
+          <div style={s.statLabel}>{c.label}</div>
+          <div style={{ ...s.statVal, color:c.color||"#111827" }}>{c.value ?? "—"}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Main component ────────────────────────────────────────────────────────
+export default function Dashboard() {
+  const [clients,     setClients]     = useState([]);
+  const [clientId,    setClientId]    = useState("");
+  const [records,     setRecords]     = useState([]);
+  const [summary,     setSummary]     = useState(null);
+  const [ingestions,  setIngestions]  = useState([]);
+  const [filters,     setFilters]     = useState({ scope:"", status:"", source_type:"", suspicious:"" });
+  const [selected,    setSelected]    = useState(null);   // for review modal
+  const [editTarget,  setEditTarget]  = useState(null);   // for edit modal
+  const [auditLog,    setAuditLog]    = useState([]);
+  const [showAudit,   setShowAudit]   = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [failedRows,  setFailedRows]  = useState([]);
+  const [showFailed,  setShowFailed]  = useState(false);
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [reviewAction, setReviewAction] = useState("");
+  const [notes,        setNotes]       = useState("");
+  const [editVals,     setEditVals]    = useState({});
+  const [loading,      setLoading]     = useState(false);
+  const [tab,          setTab]         = useState("records"); // records | history
+
+  useEffect(() => {
+    api.getClients().then(d => {
+      const list = d.results || d;
+      setClients(list);
+      if (list.length) setClientId(list[0].id);
+    });
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!clientId) return;
+    setLoading(true);
+    const params = { client:clientId };
+    if (filters.scope)       params.scope       = filters.scope;
+    if (filters.status)      params.status      = filters.status;
+    if (filters.source_type) params.source_type = filters.source_type;
+    if (filters.suspicious)  params.suspicious  = filters.suspicious;
+    const [recs, sum, ing] = await Promise.all([
+      api.getRecords(params),
+      api.getSummary(clientId),
+      api.getIngestions(clientId),
+    ]);
+    setRecords(Array.isArray(recs) ? recs : recs.results || []);
+    setSummary(sum);
+    setIngestions(Array.isArray(ing) ? ing : ing.results || []);
+    setSelectedIds(new Set());
+    setLoading(false);
+  }, [clientId, filters]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function submitReview() {
+    if (!reviewAction || !selected) return;
+    await api.reviewRecord(selected.id, reviewAction, notes);
+    setSelected(null); setReviewAction(""); setNotes("");
+    load();
+  }
+
+  async function submitEdit() {
+    if (!editTarget) return;
+    await api.editRecord(editTarget.id, { ...editVals, notes });
+    setEditTarget(null); setEditVals({}); setNotes("");
+    load();
+  }
+
+  async function doBulkReview(action) {
+    if (!selectedIds.size) return;
+    await api.bulkReview([...selectedIds], action, "");
+    load();
+  }
+
+  async function openAudit(rec) {
+    const logs = await api.getAuditLog(rec.id);
+    setAuditLog(logs);
+    setSelected(rec);
+    setShowAudit(true);
+  }
+
+  async function openFailed(src) {
+    const rows = await api.getFailedRows(src.id);
+    setFailedRows(rows);
+    setShowFailed(true);
+  }
+
+  function toggleId(id) {
+    setSelectedIds(prev => {
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  }
+
+  function toggleAll() {
+    if (selectedIds.size === records.length) setSelectedIds(new Set());
+    else setSelectedIds(new Set(records.map(r => r.id)));
+  }
+
+  function setFilter(k, v) { setFilters(f => ({...f, [k]:v})); }
+
+  return (
+    <div style={s.wrap}>
+
+      {/* ── Top bar ── */}
+      <div style={s.topBar}>
+        <h2 style={s.h2}>Review Dashboard</h2>
+        <div style={s.topRight}>
+          <select style={s.clientSel} value={clientId} onChange={e=>setClientId(e.target.value)}>
+            {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <button style={s.tabBtn(tab==="records")} onClick={()=>setTab("records")}>Records</button>
+          <button style={s.tabBtn(tab==="history")} onClick={()=>setTab("history")}>Ingestion History</button>
+          <button style={s.refreshBtn} onClick={load}>↺</button>
+        </div>
+      </div>
+
+      {/* ── Stats + Chart ── */}
+      <div style={s.statsRow}>
+        <div style={{flex:1}}><StatCards summary={summary} /></div>
+        <ScopeChart summary={summary} />
+      </div>
+
+      {/* ══ RECORDS TAB ══ */}
+      {tab === "records" && (<>
+        {/* Filters */}
+        <div style={s.filterRow}>
+          <select style={s.filterSel} value={filters.scope} onChange={e=>setFilter("scope",e.target.value)}>
+            <option value="">All Scopes</option>
+            <option value="1">Scope 1 – Direct</option>
+            <option value="2">Scope 2 – Electricity</option>
+            <option value="3">Scope 3 – Value Chain</option>
+          </select>
+          <select style={s.filterSel} value={filters.status} onChange={e=>setFilter("status",e.target.value)}>
+            <option value="">All Statuses</option>
+            <option value="PENDING">Pending</option>
+            <option value="APPROVED">Approved</option>
+            <option value="FLAGGED">Flagged</option>
+          </select>
+          <select style={s.filterSel} value={filters.source_type} onChange={e=>setFilter("source_type",e.target.value)}>
+            <option value="">All Sources</option>
+            <option value="SAP">SAP</option>
+            <option value="UTILITY">Utility</option>
+            <option value="TRAVEL">Travel</option>
+          </select>
+          <select style={s.filterSel} value={filters.suspicious} onChange={e=>setFilter("suspicious",e.target.value)}>
+            <option value="">All Records</option>
+            <option value="true">⚠ Suspicious only</option>
+          </select>
+          {selectedIds.size > 0 && (
+            <div style={s.bulkBar}>
+              <span style={s.bulkCount}>{selectedIds.size} selected</span>
+              <button style={s.bulkApprove} onClick={()=>doBulkReview("APPROVE")}>Bulk Approve</button>
+              <button style={s.bulkFlag}    onClick={()=>doBulkReview("FLAG")}>Bulk Flag</button>
+            </div>
+          )}
+        </div>
+
+        {/* Table */}
+        {loading ? <p style={s.loading}>Loading…</p> : (
+        <div style={s.tableWrap}>
+          <table style={s.table}>
+            <thead><tr style={s.thead}>
+              <th style={s.th}><input type="checkbox" onChange={toggleAll} checked={selectedIds.size===records.length&&records.length>0} /></th>
+              {["Source","Scope","Category","Activity","CO₂e (kg)","Period","Location / Route","Status","⚠","Actions"].map(h=>(
+                <th key={h} style={s.th}>{h}</th>
+              ))}
+            </tr></thead>
+            <tbody>
+              {records.length===0 && (
+                <tr><td colSpan={11} style={s.empty}>No records match the filters. Upload a file on the Upload page to get started.</td></tr>
+              )}
+              {records.map(r=>(
+                <tr key={r.id} style={{ background:r.is_suspicious?"#fff7ed":r.review_status==="APPROVED"?"#f0fdf4":r.review_status==="FLAGGED"?"#fef2f2":"#fff" }}>
+                  <td style={s.td}><input type="checkbox" checked={selectedIds.has(r.id)} onChange={()=>toggleId(r.id)} /></td>
+                  <td style={s.td}><span style={s.sourceBadge}>{r.source_type}</span></td>
+                  <td style={s.td}><Badge text={`S${r.scope}`} bg={SCOPE_BG[r.scope]} color={SCOPE_FG[r.scope]} /></td>
+                  <td style={s.td}><span style={s.small}>{r.category_display}</span></td>
+                  <td style={s.td}>{r.activity_value?.toLocaleString(undefined,{maximumFractionDigits:1})} <span style={{color:"#9ca3af"}}>{r.activity_unit}</span></td>
+                  <td style={s.td}><strong>{r.co2e_kg?.toLocaleString(undefined,{maximumFractionDigits:1})}</strong>{r.is_edited && <span title="manually edited" style={{color:"#f59e0b",marginLeft:4}}>✎</span>}</td>
+                  <td style={s.td}><span style={s.small}>{r.period_start} → {r.period_end}</span></td>
+                  <td style={s.td}><span style={s.small}>{r.source_location}</span></td>
+                  <td style={s.td}><Badge text={r.review_status} bg={STATUS_BG[r.review_status]} color={STATUS_FG[r.review_status]} /></td>
+                  <td style={s.td}>{r.is_suspicious && <span title={r.suspicious_reason} style={{cursor:"help",fontSize:"1rem"}}>⚠️</span>}</td>
+                  <td style={s.td}>
+                    {!r.is_locked && r.review_status!=="APPROVED" && (
+                      <button style={s.actBtn("#16a34a")} onClick={()=>{setSelected(r);setShowAudit(false);}}>Review</button>
+                    )}
+                    <button style={s.actBtn("#6b7280")} onClick={()=>openAudit(r)}>Log</button>
+                    {!r.is_locked && (
+                      <button style={s.actBtn("#1d4ed8")} onClick={()=>{setEditTarget(r);setEditVals({co2e_kg:r.co2e_kg,activity_value:r.activity_value});}}>Edit</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        )}
+      </>)}
+
+      {/* ══ INGESTION HISTORY TAB ══ */}
+      {tab === "history" && (
+        <div style={s.tableWrap}>
+          <table style={s.table}>
+            <thead><tr style={s.thead}>
+              {["File","Source","Date","Status","Rows","Failed","Actions"].map(h=><th key={h} style={s.th}>{h}</th>)}
+            </tr></thead>
+            <tbody>
+              {ingestions.length===0 && <tr><td colSpan={7} style={s.empty}>No ingestions yet.</td></tr>}
+              {ingestions.map(i=>(
+                <tr key={i.id}>
+                  <td style={s.td}><span style={s.small}>{i.file_name}</span></td>
+                  <td style={s.td}><span style={s.sourceBadge}>{i.source_type}</span></td>
+                  <td style={s.td}><span style={s.small}>{new Date(i.ingested_at).toLocaleString()}</span></td>
+                  <td style={s.td}>
+                    <Badge
+                      text={i.parse_status}
+                      bg={i.parse_status==="SUCCESS"?"#dcfce7":i.parse_status==="FAILED"?"#fee2e2":"#fef9c3"}
+                      color={i.parse_status==="SUCCESS"?"#166534":i.parse_status==="FAILED"?"#991b1b":"#713f12"}
+                    />
+                  </td>
+                  <td style={s.td}>{i.row_count}</td>
+                  <td style={s.td}><span style={{color:i.failed_count>0?"#dc2626":"inherit"}}>{i.failed_count}</span></td>
+                  <td style={s.td}>
+                    {i.failed_count>0 && <button style={s.actBtn("#dc2626")} onClick={()=>openFailed(i)}>View Failures</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ══ REVIEW MODAL ══ */}
+      {selected && !showAudit && (
+        <div style={s.overlay}>
+          <div style={s.modal}>
+            <h3 style={s.modalTitle}>Review Record</h3>
+            <table style={s.metaTable}>
+              <tbody>
+                {[
+                  ["Category",   selected.category_display],
+                  ["Source",     selected.source_type + " — " + selected.file_name],
+                  ["Location",   selected.source_location],
+                  ["Activity",   `${selected.activity_value} ${selected.activity_unit}`],
+                  ["CO₂e",       `${selected.co2e_kg} kg`],
+                  ["Period",     `${selected.period_start} → ${selected.period_end}`],
+                  ["Vendor",     selected.vendor_or_supplier],
+                ].map(([k,v])=><tr key={k}><td style={s.metaKey}>{k}</td><td style={s.metaVal}>{v}</td></tr>)}
+              </tbody>
+            </table>
+
+            {selected.is_suspicious && (
+              <div style={s.warnBox}>⚠️ {selected.suspicious_reason}</div>
+            )}
+
+            <details style={{marginTop:10}}>
+              <summary style={{cursor:"pointer",fontSize:"0.82rem",color:"#6b7280"}}>Raw source data</summary>
+              <pre style={s.rawPre}>{JSON.stringify(selected.raw_json||{},null,2)}</pre>
+            </details>
+
+            <p style={{fontSize:"0.83rem",color:"#374151",margin:"14px 0 6px",fontWeight:600}}>Decision</p>
+            <div style={s.decisionRow}>
+              <button style={{...s.decBtn, border:`2px solid ${reviewAction==="APPROVE"?"#16a34a":"#d1d5db"}`, background:reviewAction==="APPROVE"?"#dcfce7":"#fff"}} onClick={()=>setReviewAction("APPROVE")}>✓ Approve</button>
+              <button style={{...s.decBtn, border:`2px solid ${reviewAction==="FLAG"?"#dc2626":"#d1d5db"}`, background:reviewAction==="FLAG"?"#fee2e2":"#fff"}} onClick={()=>setReviewAction("FLAG")}>⚑ Flag</button>
+            </div>
+            <textarea style={s.notes} placeholder="Notes for audit trail (optional)…" value={notes} onChange={e=>setNotes(e.target.value)} />
+            <div style={s.modalBtns}>
+              <button style={s.submitBtn} onClick={submitReview} disabled={!reviewAction}>Submit</button>
+              <button style={s.cancelBtn} onClick={()=>{setSelected(null);setReviewAction("");setNotes("");}}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══ EDIT MODAL ══ */}
+      {editTarget && (
+        <div style={s.overlay}>
+          <div style={s.modal}>
+            <h3 style={s.modalTitle}>Edit Record Values</h3>
+            <p style={s.editHint}>Editing resets review status to Pending and is logged in the audit trail.</p>
+            <label style={s.editLabel}>Activity Value ({editTarget.activity_unit})</label>
+            <input style={s.editInput} type="number" step="any" value={editVals.activity_value||""} onChange={e=>setEditVals(v=>({...v,activity_value:e.target.value}))} />
+            <label style={s.editLabel}>CO₂e (kg)</label>
+            <input style={s.editInput} type="number" step="any" value={editVals.co2e_kg||""} onChange={e=>setEditVals(v=>({...v,co2e_kg:e.target.value}))} />
+            <label style={s.editLabel}>Reason for edit</label>
+            <textarea style={s.notes} placeholder="e.g. corrected fuel type, wrong meter unit" value={notes} onChange={e=>setNotes(e.target.value)} />
+            <div style={s.modalBtns}>
+              <button style={s.submitBtn} onClick={submitEdit}>Save</button>
+              <button style={s.cancelBtn} onClick={()=>{setEditTarget(null);setNotes("");}}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══ AUDIT LOG MODAL ══ */}
+      {showAudit && selected && (
+        <div style={s.overlay}>
+          <div style={s.modal}>
+            <h3 style={s.modalTitle}>Audit Log</h3>
+            <p style={s.modalMeta}>{selected.category_display} | {selected.period_start}</p>
+            {auditLog.length===0 && <p style={{color:"#6b7280",fontSize:"0.88rem"}}>No actions recorded yet.</p>}
+            {auditLog.map(l=>(
+              <div key={l.id} style={s.logItem}>
+                <div style={s.logHead}><strong>{l.action}</strong> <span style={{color:"#6b7280"}}>by {l.actor_name}</span></div>
+                <div style={{fontSize:"0.78rem",color:"#9ca3af"}}>{new Date(l.timestamp).toLocaleString()}</div>
+                {l.notes && <div style={s.logNote}>"{l.notes}"</div>}
+              </div>
+            ))}
+            <button style={s.cancelBtn} onClick={()=>{setShowAudit(false);setSelected(null);}}>Close</button>
+          </div>
+        </div>
+      )}
+
+      {/* ══ FAILED ROWS MODAL ══ */}
+      {showFailed && (
+        <div style={s.overlay}>
+          <div style={s.modal}>
+            <h3 style={s.modalTitle}>Failed Rows</h3>
+            {failedRows.length===0 && <p style={{color:"#6b7280"}}>No failure details found.</p>}
+            {failedRows.map((r,i)=>(
+              <div key={i} style={s.logItem}>
+                <div style={{color:"#dc2626",fontSize:"0.82rem",fontWeight:600}}>Row {r.row_number}: {r.error}</div>
+                <pre style={{...s.rawPre,marginTop:4}}>{JSON.stringify(r.raw,null,2)}</pre>
+              </div>
+            ))}
+            <button style={s.cancelBtn} onClick={()=>setShowFailed(false)}>Close</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── styles ──────────────────────────────────────────────────────────────
+const s = {
+  wrap:        { padding:"1.5rem", maxWidth:"1400px", margin:"0 auto" },
+  topBar:      { display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:"1rem", flexWrap:"wrap", gap:8 },
+  h2:          { color:"#166534", margin:0, fontSize:"1.3rem" },
+  topRight:    { display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" },
+  clientSel:   { padding:"7px 10px", border:"1px solid #d1d5db", borderRadius:6, fontSize:"0.88rem" },
+  tabBtn:      (active) => ({ padding:"7px 14px", border:`1px solid ${active?"#16a34a":"#d1d5db"}`, borderRadius:6, background:active?"#f0fdf4":"#fff", color:active?"#166534":"#374151", cursor:"pointer", fontSize:"0.85rem", fontWeight:active?600:400 }),
+  refreshBtn:  { padding:"7px 12px", border:"1px solid #d1d5db", borderRadius:6, background:"#fff", cursor:"pointer", fontSize:"1rem" },
+
+  statsRow:    { display:"flex", gap:16, marginBottom:"1rem", flexWrap:"wrap", alignItems:"flex-start" },
+  statRow:     { display:"flex", gap:10, flexWrap:"wrap" },
+  statCard:    { background:"#fff", padding:"14px 18px", borderRadius:8, boxShadow:"0 1px 6px rgba(0,0,0,0.06)", minWidth:110 },
+  statLabel:   { fontSize:"0.72rem", color:"#6b7280", marginBottom:4 },
+  statVal:     { fontSize:"1.5rem", fontWeight:700 },
+
+  chartCard:   { background:"#fff", padding:"14px 18px", borderRadius:8, boxShadow:"0 1px 6px rgba(0,0,0,0.06)", minWidth:260 },
+  chartTitle:  { fontSize:"0.78rem", color:"#6b7280", marginBottom:8, fontWeight:600 },
+  barRow:      { display:"flex", alignItems:"center", gap:8, marginBottom:6 },
+  barLabel:    { fontSize:"0.75rem", color:"#374151", width:56, flexShrink:0 },
+  barBg:       { flex:1, height:12, background:"#f3f4f6", borderRadius:6, overflow:"hidden" },
+  barFill:     { height:"100%", borderRadius:6, transition:"width 0.4s" },
+  barVal:      { fontSize:"0.72rem", color:"#6b7280", width:70, textAlign:"right" },
+  chartTotal:  { fontSize:"0.8rem", color:"#374151", marginTop:6 },
+
+  filterRow:   { display:"flex", gap:8, marginBottom:"1rem", flexWrap:"wrap", alignItems:"center" },
+  filterSel:   { padding:"7px 10px", border:"1px solid #d1d5db", borderRadius:6, fontSize:"0.83rem" },
+  bulkBar:     { display:"flex", gap:8, alignItems:"center", marginLeft:"auto" },
+  bulkCount:   { fontSize:"0.82rem", color:"#374151" },
+  bulkApprove: { padding:"6px 12px", background:"#16a34a", color:"#fff", border:"none", borderRadius:5, cursor:"pointer", fontSize:"0.82rem" },
+  bulkFlag:    { padding:"6px 12px", background:"#dc2626", color:"#fff", border:"none", borderRadius:5, cursor:"pointer", fontSize:"0.82rem" },
+
+  loading:     { color:"#6b7280", padding:"2rem" },
+  tableWrap:   { overflowX:"auto", borderRadius:10, boxShadow:"0 2px 10px rgba(0,0,0,0.06)" },
+  table:       { width:"100%", borderCollapse:"collapse", background:"#fff" },
+  thead:       { background:"#f9fafb" },
+  th:          { padding:"10px 12px", textAlign:"left", fontSize:"0.75rem", color:"#6b7280", fontWeight:700, borderBottom:"1px solid #e5e7eb", whiteSpace:"nowrap" },
+  td:          { padding:"9px 12px", fontSize:"0.84rem", borderBottom:"1px solid #f3f4f6", verticalAlign:"middle" },
+  empty:       { padding:"2.5rem", textAlign:"center", color:"#9ca3af", fontSize:"0.9rem" },
+  sourceBadge: { fontSize:"0.72rem", fontWeight:700, color:"#374151", background:"#f3f4f6", padding:"2px 7px", borderRadius:4 },
+  small:       { fontSize:"0.8rem", color:"#374151" },
+  actBtn:      (bg) => ({ padding:"3px 9px", background:bg, color:"#fff", border:"none", borderRadius:4, cursor:"pointer", fontSize:"0.75rem", marginRight:3 }),
+
+  overlay:     { position:"fixed", inset:0, background:"rgba(0,0,0,0.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:100 },
+  modal:       { background:"#fff", padding:"1.75rem", borderRadius:12, width:500, maxHeight:"85vh", overflowY:"auto", boxShadow:"0 20px 60px rgba(0,0,0,0.2)" },
+  modalTitle:  { margin:"0 0 12px", fontSize:"1.1rem", color:"#111827" },
+  modalMeta:   { color:"#6b7280", fontSize:"0.85rem", marginBottom:4 },
+  metaTable:   { width:"100%", borderCollapse:"collapse", marginBottom:10 },
+  metaKey:     { fontSize:"0.78rem", color:"#6b7280", padding:"3px 8px 3px 0", fontWeight:600, width:"30%", verticalAlign:"top" },
+  metaVal:     { fontSize:"0.82rem", color:"#111827", padding:"3px 0" },
+  warnBox:     { background:"#fff7ed", border:"1px solid #fed7aa", borderRadius:6, padding:"8px 12px", color:"#9a3412", fontSize:"0.83rem", margin:"10px 0" },
+  rawPre:      { background:"#f9fafb", padding:10, borderRadius:6, fontSize:"0.7rem", maxHeight:150, overflow:"auto", margin:0, border:"1px solid #e5e7eb" },
+  decisionRow: { display:"flex", gap:10, margin:"6px 0 12px" },
+  decBtn:      { flex:1, padding:"10px", borderRadius:7, cursor:"pointer", fontSize:"0.9rem", fontWeight:600 },
+  notes:       { width:"100%", padding:"8px 10px", border:"1px solid #d1d5db", borderRadius:6, minHeight:60, fontSize:"0.85rem", boxSizing:"border-box", resize:"vertical" },
+  modalBtns:   { display:"flex", gap:10, marginTop:12 },
+  submitBtn:   { padding:"9px 20px", background:"#1d4ed8", color:"#fff", border:"none", borderRadius:6, cursor:"pointer", fontWeight:600 },
+  cancelBtn:   { padding:"9px 20px", background:"#f3f4f6", color:"#374151", border:"1px solid #d1d5db", borderRadius:6, cursor:"pointer" },
+  editHint:    { fontSize:"0.8rem", color:"#6b7280", marginBottom:12 },
+  editLabel:   { display:"block", fontSize:"0.82rem", color:"#374151", fontWeight:600, marginBottom:4, marginTop:10 },
+  editInput:   { display:"block", width:"100%", padding:"8px 10px", border:"1px solid #d1d5db", borderRadius:6, fontSize:"0.9rem", boxSizing:"border-box" },
+  logItem:     { padding:"10px 12px", background:"#f9fafb", borderRadius:7, marginBottom:8, border:"1px solid #f3f4f6" },
+  logHead:     { fontSize:"0.85rem", marginBottom:2 },
+  logNote:     { fontSize:"0.78rem", color:"#6b7280", fontStyle:"italic", marginTop:4 },
+};

@@ -1,0 +1,19 @@
+from django.core.management.base import BaseCommand
+from django.contrib.auth.models import User
+from ingestion.models import Client
+
+class Command(BaseCommand):
+    help = 'Create demo analyst user and sample client'
+
+    def handle(self, *args, **options):
+        if not User.objects.filter(username='analyst').exists():
+            User.objects.create_superuser('analyst', 'analyst@breatheesg.com', 'demo1234')
+            self.stdout.write(self.style.SUCCESS('Created user: analyst / demo1234'))
+        else:
+            self.stdout.write('User analyst already exists')
+
+        if not Client.objects.filter(name='Acme Manufacturing').exists():
+            Client.objects.create(name='Acme Manufacturing', timezone='Asia/Kolkata')
+            self.stdout.write(self.style.SUCCESS('Created client: Acme Manufacturing'))
+        else:
+            self.stdout.write('Client already exists')
